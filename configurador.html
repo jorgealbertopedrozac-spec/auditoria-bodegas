@@ -119,6 +119,9 @@
         .status-box.warn { background:#fff8e5; border-color:#ffe0a3; color:#8a5a00; }
         .mini-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; }
         .table-small td, .table-small th { font-size:0.78em; padding:8px; }
+        .fotos-nota { color:#64748b; font-size:0.78em; line-height:1.45; margin:8px 0 0; }
+        .fotos-mes-acciones { width:58px; text-align:center; white-space:nowrap; }
+        .fotos-mes-borrar:disabled { opacity:0.55; cursor:wait; }
 
         @media (max-width: 600px) {
             .container { padding: 10px; }
@@ -194,6 +197,7 @@
         <button class="tab" onclick="switchTab('tab-auditores')">👥 Auditores</button>
         <button class="tab" id="tab-btn-base-nombres" onclick="switchTab('tab-base-nombres')">🪪 Base Nombres</button>
         <button class="tab" onclick="switchTab('tab-backup')">💾 CSV / Respaldo</button>
+        <button class="tab" onclick="switchTab('tab-fotos')">📷 Almacenamiento de fotos</button>
     </div>
 
     <div id="tab-preguntas" class="section active">
@@ -274,6 +278,28 @@
                     <tbody id="tbody-base-nombres"><tr><td colspan="4" style="text-align:center; color:#999;">Presiona “Actualizar vista”.</td></tr></tbody>
                 </table>
             </div>
+        </div>
+    </div>
+
+    <div id="tab-fotos" class="section">
+        <div class="form-box">
+            <p>Fotos de evidencia en Supabase para <strong id="fotos-area"></strong>.</p>
+            <div class="grid-3">
+                <div><strong>Fotos almacenadas</strong><div id="fotos-total">—</div></div>
+                <div><strong>Espacio registrado</strong><div id="fotos-espacio">—</div></div>
+            </div>
+            <p id="fotos-estado" role="status"></p>
+            <button type="button" id="fotos-actualizar" class="btn-action btn-blue" onclick="cargarAlmacenamientoFotos()">Actualizar</button>
+        </div>
+        <div class="form-box">
+            <h3>Espacio por mes de carga</h3>
+            <div style="overflow-x:auto;">
+                <table class="table-small">
+                    <thead><tr><th>Mes y año</th><th>Fotos</th><th>Espacio registrado</th><th>Acción</th></tr></thead>
+                    <tbody id="fotos-por-mes"><tr><td colspan="4" style="text-align:center; color:#999;">Actualiza para consultar.</td></tr></tbody>
+                </table>
+            </div>
+            <p class="fotos-nota">El tamaño corresponde a los metadatos de Storage y no confirma que cada archivo todavía se pueda abrir. Al borrar un mes, las evaluaciones permanecen y sus referencias a esas fotos dejarán de mostrar imagen.</p>
         </div>
     </div>
 
@@ -393,6 +419,286 @@ const getAreaURL = () => new URLSearchParams(window.location.search).get('tipo')
         document.querySelectorAll('.section, .tab').forEach(el => el.classList.remove('active'));
         document.getElementById(id).classList.add('active');
         event.currentTarget.classList.add('active');
+        if (id === 'tab-fotos') cargarAlmacenamientoFotos();
+    }
+
+    function formatearEspacioFotos(bytes) {
+        const unidades = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let unidad = 0;
+        while (bytes >= 1000 && unidad < unidades.length - 1) {
+            bytes /= 1000;
+            unidad++;
+        }
+        return `${bytes.toLocaleString('es-MX', { maximumFractionDigits: 2 })} ${unidades[unidad]}`;
+    }
+
+    function obtenerPeriodoCargaFotos(fechaCarga) {
+        const fecha = new Date(fechaCarga);
+        if (Number.isNaN(fecha.getTime())) return null;
+
+        const partes = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/Mexico_City',
+            year: 'numeric',
+            month: '2-digit'
+        }).formatToParts(fecha);
+        const año = partes.find(parte => parte.type === 'year')?.value;
+        const mes = partes.find(parte => parte.type === 'month')?.value;
+        if (!año || !mes) return null;
+
+        const fechaMes = new Date(Date.UTC(Number(año), Number(mes) - 1, 1, 12));
+        return {
+            clave: `${año}-${mes}`,
+            etiqueta: new Intl.DateTimeFormat('es-MX', {
+                month: 'long',
+                year: 'numeric',
+                timeZone: 'UTC'
+            }).format(fechaMes)
+        };
+    }
+
+    function mostrarFotosPorMes(fotosPorMes, fechaNoDisponible) {
+        const cuerpo = document.getElementById('fotos-por-mes');
+        cuerpo.replaceChildren();
+
+        const periodos = [...fotosPorMes.values()].sort((a, b) => b.clave.localeCompare(a.clave));
+        for (const periodo of periodos) {
+            const fila = cuerpo.insertRow();
+            const valores = [
+                periodo.etiqueta,
+                periodo.fotos.toLocaleString('es-MX'),
+                periodo.faltanTamanos ? 'No disponible' : formatearEspacioFotos(periodo.bytes)
+            ];
+            for (const valor of valores) fila.insertCell().textContent = valor;
+
+            const celdaAccion = fila.insertCell();
+            celdaAccion.className = 'fotos-mes-acciones';
+            const boton = document.createElement('button');
+            boton.type = 'button';
+            boton.className = 'btn-icon del-btn fotos-mes-borrar';
+            boton.textContent = '🗑️';
+            boton.title = `Borrar fotos de ${periodo.etiqueta}`;
+            boton.setAttribute('aria-label', `Borrar fotos de ${periodo.etiqueta}`);
+            boton.addEventListener('click', () => eliminarFotosMes(periodo.clave, periodo.etiqueta, boton));
+            celdaAccion.appendChild(boton);
+        }
+
+        if (fechaNoDisponible) {
+            const fila = cuerpo.insertRow();
+            fila.insertCell().textContent = 'Fecha no disponible';
+            fila.insertCell().textContent = fechaNoDisponible.fotos.toLocaleString('es-MX');
+            fila.insertCell().textContent = fechaNoDisponible.faltanTamanos
+                ? 'No disponible'
+                : formatearEspacioFotos(fechaNoDisponible.bytes);
+            fila.insertCell().textContent = '—';
+        }
+
+        if (!periodos.length && !fechaNoDisponible) {
+            const fila = cuerpo.insertRow();
+            const celda = fila.insertCell();
+            celda.colSpan = 4;
+            celda.textContent = 'Sin fotos cargadas en esta área.';
+        }
+    }
+
+    async function cargarAreasPorFoto() {
+        const areasPorFoto = new Map();
+        const limite = 1000;
+
+        for (let offset = 0; ; ) {
+            const { data, error } = await _supabase.from('respuestas')
+                .select('foto_url, evaluaciones!inner(tipo)')
+                .neq('foto_url', '')
+                .order('id')
+                .range(offset, offset + limite - 1);
+            if (error) throw error;
+            if (!data.length) return areasPorFoto;
+
+            for (const respuesta of data) {
+                const area = respuesta.evaluaciones.tipo;
+                if (!area) continue;
+                for (const enlace of respuesta.foto_url.split(',')) {
+                    const valor = enlace.trim();
+                    if (!valor) continue;
+                    let ruta;
+                    try {
+                        if (/^https?:\/\//i.test(valor)) {
+                            const url = new URL(valor);
+                            const foto = url.pathname.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/evidencias\/(.+)$/i);
+                            if (!foto) continue;
+                            ruta = decodeURIComponent(foto[1]);
+                        } else {
+                            ruta = decodeURIComponent(valor.split(/[?#]/, 1)[0].replace(/^\/+/, ''));
+                        }
+                    } catch (error) {
+                        if (error instanceof URIError || error instanceof TypeError) continue;
+                        throw error;
+                    }
+                    if (!ruta) continue;
+                    // Una ruta vinculada a distintas áreas no se puede atribuir con certeza.
+                    if (!areasPorFoto.has(ruta)) areasPorFoto.set(ruta, area);
+                    else if (areasPorFoto.get(ruta) !== area) areasPorFoto.set(ruta, null);
+                }
+            }
+            offset += data.length;
+        }
+    }
+
+    async function listarFotosStorageArea(area) {
+        const bucket = _supabase.storage.from('evidencias');
+        const areasPorFoto = await cargarAreasPorFoto();
+        const nombresArea = new Set(['almacen', 'reparto', 'montacargas']);
+        const carpetas = [''];
+        const fotos = [];
+        const limite = 1000;
+        let sinArea = 0;
+
+        while (carpetas.length) {
+            const carpeta = carpetas.pop();
+            for (let offset = 0; ; offset += limite) {
+                const { data, error } = await bucket.list(carpeta, {
+                    limit: limite,
+                    offset,
+                    sortBy: { column: 'name', order: 'asc' }
+                });
+                if (error) throw error;
+
+                for (const objeto of data) {
+                    const ruta = carpeta ? `${carpeta}/${objeto.name}` : objeto.name;
+                    if (objeto.id === null) {
+                        carpetas.push(ruta);
+                        continue;
+                    }
+
+                    const metadata = objeto.metadata;
+                    const esFoto = /^image\//i.test(metadata?.mimetype || '') ||
+                        /\.(jpe?g|png|webp|heic|heif|gif|bmp|tiff?|avif)$/i.test(objeto.name);
+                    if (!esFoto) continue;
+
+                    const areaFoto = areasPorFoto.get(ruta);
+                    if (!nombresArea.has(areaFoto)) sinArea++;
+                    if (areaFoto !== area) continue;
+
+                    fotos.push({
+                        ruta,
+                        objeto,
+                        periodo: obtenerPeriodoCargaFotos(objeto.created_at)
+                    });
+                }
+                if (data.length < limite) break;
+            }
+        }
+
+        return { bucket, fotos, sinArea };
+    }
+
+    let eliminacionFotosMesEnCurso = false;
+
+    async function cargarAlmacenamientoFotos() {
+        const actualizar = document.getElementById('fotos-actualizar');
+        if (actualizar.disabled || eliminacionFotosMesEnCurso) return;
+        const total = document.getElementById('fotos-total');
+        const espacio = document.getElementById('fotos-espacio');
+        const estado = document.getElementById('fotos-estado');
+        const area = getAreaURL();
+        const nombresArea = new Map([['almacen', 'Almacén'], ['reparto', 'Reparto'], ['montacargas', 'Montacargas']]);
+        document.getElementById('fotos-area').textContent = nombresArea.get(area) ?? area;
+        actualizar.disabled = true;
+        total.textContent = espacio.textContent = '—';
+        estado.textContent = 'Consultando Supabase…';
+        document.getElementById('fotos-por-mes').innerHTML = '<tr><td colspan="4" style="text-align:center; color:#999;">Consultando…</td></tr>';
+
+        try {
+            const { fotos: archivosArea, sinArea } = await listarFotosStorageArea(area);
+            let fotos = 0;
+            let bytes = 0;
+            let faltanTamanos = false;
+            const fotosPorMes = new Map();
+            const fechaNoDisponible = { fotos: 0, bytes: 0, faltanTamanos: false };
+
+            for (const { objeto, periodo } of archivosArea) {
+                fotos++;
+                const tamano = objeto.metadata?.size;
+                const tieneTamano = Number.isSafeInteger(tamano) && tamano >= 0;
+                if (tieneTamano) bytes += tamano;
+                else faltanTamanos = true;
+
+                const resumen = periodo
+                    ? fotosPorMes.get(periodo.clave) || { ...periodo, fotos: 0, bytes: 0, faltanTamanos: false }
+                    : fechaNoDisponible;
+                resumen.fotos++;
+                if (tieneTamano) resumen.bytes += tamano;
+                else resumen.faltanTamanos = true;
+                if (periodo) fotosPorMes.set(periodo.clave, resumen);
+            }
+
+            total.textContent = fotos.toLocaleString('es-MX');
+            espacio.textContent = faltanTamanos ? 'No disponible' : formatearEspacioFotos(bytes);
+            mostrarFotosPorMes(fotosPorMes, fechaNoDisponible.fotos ? fechaNoDisponible : null);
+            const avisos = [];
+            if (faltanTamanos) avisos.push('Supabase no reportó el tamaño de algunas fotos.');
+            if (sinArea) avisos.push(`Fotos sin área identificada en el almacenamiento compartido: ${sinArea.toLocaleString('es-MX')}.`);
+            estado.textContent = avisos.join(' ');
+        } catch (error) {
+            console.error('Error consultando el almacenamiento de fotos:', error);
+            estado.textContent = 'No se pudo consultar el almacenamiento. Revisa la conexión y los permisos de acceso a las evidencias.';
+        } finally {
+            actualizar.disabled = false;
+        }
+    }
+
+    async function eliminarFotosMes(clave, etiqueta, boton) {
+        if (eliminacionFotosMesEnCurso) return;
+
+        eliminacionFotosMesEnCurso = true;
+        if (boton) boton.disabled = true;
+        const actualizar = document.getElementById('fotos-actualizar');
+        let actualizarAlFinal = false;
+        let fotosEliminadas = 0;
+
+        try {
+            const area = getAreaURL();
+            const nombresArea = new Map([['almacen', 'Almacén'], ['reparto', 'Reparto'], ['montacargas', 'Montacargas']]);
+            const nombreArea = nombresArea.get(area) ?? area;
+            const { bucket, fotos } = await listarFotosStorageArea(area);
+            const objetivo = fotos.filter(foto => foto.periodo?.clave === clave);
+            if (!objetivo.length) {
+                alert(`No se encontraron fotos de ${etiqueta} para ${nombreArea}. Actualiza la tabla e inténtalo de nuevo.`);
+                return;
+            }
+
+            const tamanos = objetivo.map(foto => foto.objeto.metadata?.size);
+            const todosLosTamanos = tamanos.every(tamano => Number.isSafeInteger(tamano) && tamano >= 0);
+            const espacioReportado = todosLosTamanos
+                ? formatearEspacioFotos(tamanos.reduce((suma, tamano) => suma + tamano, 0))
+                : 'incompleto';
+            const mensaje = `Se eliminarán permanentemente ${objetivo.length.toLocaleString('es-MX')} fotos de ${nombreArea} de ${etiqueta}.\n\nTamaño registrado: ${espacioReportado}.\n\nLas evaluaciones se conservarán, pero sus referencias a estas fotos quedarán sin imagen. El espacio real liberado puede diferir del tamaño registrado.\n\n¿Continuar?`;
+            if (!confirm(mensaje)) return;
+
+            actualizarAlFinal = true;
+            actualizar.disabled = true;
+            const rutas = objetivo.map(foto => foto.ruta);
+            const tamanoLote = 500;
+            for (let desde = 0; desde < rutas.length; desde += tamanoLote) {
+                const lote = rutas.slice(desde, desde + tamanoLote);
+                const { data, error } = await bucket.remove(lote);
+                if (error) throw error;
+                fotosEliminadas += Array.isArray(data) ? data.length : lote.length;
+            }
+
+            alert(`Eliminación finalizada: Supabase confirmó ${fotosEliminadas.toLocaleString('es-MX')} fotos eliminadas de ${nombreArea}, ${etiqueta}.`);
+        } catch (error) {
+            console.error('Error eliminando fotos del mes:', error);
+            const detalle = error?.message || String(error);
+            const avance = fotosEliminadas
+                ? `Supabase confirmó ${fotosEliminadas.toLocaleString('es-MX')} eliminaciones antes del error.\n\n`
+                : '';
+            alert(`${avance}No se pudo completar el borrado de ${etiqueta}: ${detalle}`);
+        } finally {
+            eliminacionFotosMesEnCurso = false;
+            if (boton) boton.disabled = false;
+            actualizar.disabled = false;
+            if (actualizarAlFinal) await cargarAlmacenamientoFotos();
+        }
     }
 
     async function cargarPreguntas() {

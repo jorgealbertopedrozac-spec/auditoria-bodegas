@@ -467,12 +467,36 @@
         }
     }
 
+    function obtenerURLFotoEvidencia(enlace) {
+        const original = String(enlace || '').trim();
+        if (!original) return '';
+
+        let ruta;
+        try {
+            if (/^https?:\/\//i.test(original)) {
+                const url = new URL(original);
+                const foto = url.pathname.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/evidencias\/(.+)$/i);
+                if (!foto) return original;
+                ruta = decodeURIComponent(foto[1]);
+            } else {
+                ruta = decodeURIComponent(original.split(/[?#]/, 1)[0].replace(/^\/+/, ''));
+            }
+        } catch (error) {
+            if (error instanceof URIError || error instanceof TypeError) return original;
+            throw error;
+        }
+
+        if (!ruta) return original;
+        const { data } = _supabase.storage.from('evidencias').getPublicUrl(ruta);
+        return data?.publicUrl || original;
+    }
+
     async function verDetalle(id, nombre) {
         const { data } = await _supabase.from('respuestas').select('*, configuracion_preguntas(pregunta)').eq('evaluacion_id', id);
         document.getElementById('modal-titulo').innerText = `Detalle: ${nombre}`;
         let html = '';
         data.forEach(r => {
-            const fotos = r.foto_url ? r.foto_url.split(',') : [];
+            const fotos = r.foto_url ? r.foto_url.split(',').map(obtenerURLFotoEvidencia) : [];
             
             // Lógica de resaltado de observaciones
             const obsText = (r.observaciones || '').trim();
